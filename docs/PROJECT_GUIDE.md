@@ -1,395 +1,279 @@
 # MediTrack — Project Guide
 
-MediTrack is a personal health app: it stores scanned medical reports, reminds you to take medicines, and tracks doctor appointments, with every record encrypted on the phone before it is saved or synced.
+MediTrack is an offline-first, zero-knowledge encrypted personal health app built from scratch with **React Native (Expo, TypeScript)** and **Node.js / Express 5 / PostgreSQL (TypeScript, Prisma)**.
 
-This guide documents the original Semester 4 version (Flutter + Node.js) and specifies a from-scratch rebuild in **React Native (Expo) + a new TypeScript backend**. Parts 1–3 describe what exists and what went wrong. Parts 4–8 are the spec and build plan for the new version.
+It stores medical reports, tracks vitals and lab trends, manages medicine reminders and appointments, and encrypts every sensitive record on the phone before saving or syncing.
+
+For the companion product strategy, research, and privacy-preserving analytics plan (PRD, RICE matrix, usability tests, zero-PHI tracking plan, SQL cohort analyses, and A/B test specs), see [PRODUCT_AND_ANALYTICS_GUIDE.md](./PRODUCT_AND_ANALYTICS_GUIDE.md).
 
 | Part | Contents |
 | --- | --- |
-| 1 | [Original project: structure and architecture](#1-original-project-structure-and-architecture) |
-| 2 | [Original features](#2-original-features) |
-| 3 | [Original design and lessons learned](#3-original-design-and-lessons-learned) |
-| 4 | [New version: stack](#4-new-version-stack) |
-| 5 | [New version: features](#5-new-version-features) |
-| 6 | [New version: design](#6-new-version-design) |
-| 7 | [New version: project structure](#7-new-version-project-structure) |
-| 8 | [Build roadmap](#8-build-roadmap) |
-| 9 | [Learning resources and interview prep](#9-learning-resources-and-interview-prep) |
+| 1 | [Overview and product scope](#1-overview-and-product-scope) |
+| 2 | [Tech stack](#2-tech-stack) |
+| 3 | [Features and milestones](#3-features-and-milestones) |
+| 4 | [Architecture and design](#4-architecture-and-design) |
+| 5 | [Project structure](#5-project-structure) |
+| 6 | [Build roadmap](#6-build-roadmap) |
+| 7 | [Learning resources and key design questions](#7-learning-resources-and-key-design-questions) |
 
 ---
 
-## 1. Original project: structure and architecture
+## 1. Overview and product scope
 
-### 1.1 Folder structure
+### What MediTrack does
+- **Medical reports vault:** Capture/pick medical documents (lab reports, prescriptions, scans, other sheets), encrypt locally, search/filter/sort offline, export filtered PDFs, and share selected reports via zero-knowledge expiring links.
+- **Health metrics & trend graphs:** Track daily/weekly vitals (blood sugar, blood pressure, weight + auto BMI, SpO₂) and lab biomarkers (HbA1c, lipid panel, TSH, hemoglobin, creatinine, vitamin D) with clean trend charts and reference bands.
+- **Medicines & appointments:** Multiple daily reminders, snooze, dose logging (`Taken` / `Skipped`), adherence stats, stock tracking with refill alerts, and appointment tracking with calendar export.
+- **Privacy by design:** Every sensitive field and file is encrypted on-device with AES-256-GCM before touching local disk or the backend. The server never sees the password, recovery code, or data key.
 
-```text
-MAD/
-├── backend/                         Node.js + Express + PostgreSQL server
-│   ├── server.js                    Entry point: middleware, DB sync, routes, listen on :5000
-│   ├── .env.example                 Required environment variables
-│   └── src/
-│       ├── config/database.js       Sequelize connection + pool (max 10)
-│       ├── models/
-│       │   ├── index.js             User 1—N Report association (cascade delete)
-│       │   ├── user.js              User table
-│       │   └── report.js            Report table + indexes
-│       ├── controllers/
-│       │   ├── authController.js    register, login, getSecurityQuestion, resetPassword
-│       │   └── reportController.js  getReports, addReport, updateReport, deleteReport
-│       ├── routes/
-│       │   ├── authRoutes.js        /register /login /get-security-question /reset-password
-│       │   └── reportRoutes.js      /reports/:userId /add-report /reports/:id
-│       ├── middleware/
-│       │   ├── auth.js              Verifies "Bearer <JWT>", sets req.user.id
-│       │   ├── upload.js            Multer disk storage → uploads/, 5 MB limit
-│       │   └── errorHandler.js      Central error responses
-│       └── scripts/
-│           ├── testPostgresConnection.js   npm run test:db
-│           └── testE2EEPipeline.js         npm run test:e2ee
-│
-└── md_nt/                           Flutter app (Android only)
-    ├── lib/
-    │   ├── main.dart                Startup: restore session, pick Login or Dashboard
-    │   ├── config.dart              Backend IP address (edited by hand)
-    │   ├── forgot_password_page.dart
-    │   ├── authentication/
-    │   │   ├── login_page.dart
-    │   │   └── register_page.dart
-    │   ├── home/
-    │   │   ├── dashboard.dart           Home screen + side drawer (theme, backup, logout)
-    │   │   ├── add_report_page.dart     Camera capture + report details form
-    │   │   ├── report_gallery_page.dart List, sort, filter, view, edit, delete, PDF export
-    │   │   ├── medicine_reminder.dart   Medicines with multiple daily times
-    │   │   ├── appointment_reminder.dart
-    │   │   └── medical_home_page.dart
-    │   ├── services/
-    │   │   ├── crypto_service.dart          PBKDF2 key derivation, AES-256-CBC
-    │   │   ├── secure_storage_service.dart  Session + key in Android Keystore
-    │   │   ├── offline_data_service.dart    Local users + reports (SharedPreferences)
-    │   │   ├── api_service.dart             HTTP calls to the backend
-    │   │   ├── data_repository.dart         Chooses online vs offline
-    │   │   ├── backup_service.dart          Encrypted backup export/import
-    │   │   └── notification_service.dart    MethodChannel → native alarms
-    │   └── theme/app_colors.dart
-    ├── android/app/src/main/kotlin/com/example/md_nt/
-    │   ├── MainActivity.kt          MethodChannel "md_nt/alarm" handler
-    │   ├── AlarmScheduler.kt        AlarmManager.setAlarmClock (exact alarms)
-    │   ├── AlarmReceiver.kt         Fires when an alarm is due
-    │   ├── AlarmRingService.kt      Foreground service: ringtone, notification, snooze
-    │   ├── AlarmAlertActivity.kt    Full-screen alert over the lock screen
-    │   ├── AlarmBootReceiver.kt     Re-schedules alarms after reboot
-    │   ├── AlarmTimeUtils.kt
-    │   └── MedicineReminderStore.kt Native copy of reminders for rescheduling
-    └── test/
-        ├── crypto_service_test.dart 7 crypto round-trip tests
-        └── widget_test.dart         App builds
-```
-
-### 1.2 How the parts connect
-
-```text
-┌──────────────────────── Phone ────────────────────────┐        ┌────────── PC ──────────┐
-│                                                        │        │                        │
-│  Flutter UI ──► DataRepository ──┬──► OfflineDataService│        │  Express :5000         │
-│                                  │     (SharedPrefs +   │  HTTP  │   ├─ /api/auth/*       │
-│                                  │      .enc files)     │ ─────► │   ├─ auth middleware   │
-│                                  └──► ApiService ───────┼────────┤   ├─ multer uploads/   │
-│                                                        │        │   └─ Sequelize ──► PostgreSQL
-│  CryptoService (encrypts before anything is stored)     │        │                        │
-│  SecureStorage (session + key, Android Keystore)        │        └────────────────────────┘
-│                                                        │
-│  NotificationService ──MethodChannel──► Kotlin alarms   │
-│     AlarmManager → Receiver → RingService → AlertActivity
-└────────────────────────────────────────────────────────┘
-```
-
-The phone and PC must be on the same Wi-Fi, and `config.dart` must hold the PC's current IP.
+### Release philosophy
+- **v1.0 (Core MVP — Phases 0–6 + 8):** Complete, tested, deployed app that works end-to-end with manual entry, E2EE, offline-first sync, trend charts, doctor share links, reminders, backups, and CI/CD.
+- **v1.1 (Phase 7):** On-device OCR **strictly for printed lab reports** (never handwritten doctor sheets/prescriptions), with mandatory user review before saving.
+- **v1.2 (Optional stretch):** Android **Health Connect** integration to sync wearable metrics (resting HR, SpO₂, steps, sleep, weight) with local aggregation and deduplication.
 
 ---
 
-## 2. Original features
+## 2. Tech stack
 
-| Area | Feature | How it works | Stored in |
-| --- | --- | --- | --- |
-| Account | Register | Name, email, password, security question + answer. Server first, local account as fallback | Server + SharedPreferences |
-| Account | Login | Online login, else offline login against the local account. Derives the encryption key from the password | Secure storage |
-| Account | Forgot password | Fetch security question by email, answer it, set a new password | Server + SharedPreferences |
-| Account | Stay logged in / logout | Opens on dashboard if session + key exist; logout clears secure storage | Secure storage |
-| App | Light / dark mode | Toggle in the drawer; not remembered after restart | Memory |
-| Reports | Add report | Camera photo (70% quality, max 1200 px) + doctor, hospital, condition, date | Encrypted `.enc` file + SharedPreferences |
-| Reports | Gallery | List with thumbnails, decrypted on the fly | — |
-| Reports | Sort | Recent, oldest, doctor A–Z, hospital A–Z | — |
-| Reports | Filter | By doctor, condition or hospital | — |
-| Reports | View / edit / delete | Full-size view, edit details, delete with confirmation | — |
-| Reports | Export to PDF | Choose doctor/condition/hospital + value → A4 PDF, one report per page with image → share sheet | Temp file |
-| Reports | Encrypted backup | Export all reports + images as one encrypted file; import on any device with the same account | User's chosen location |
-| Medicines | Reminders | Medicine with several daily times; edit; delete with confirmation | SharedPreferences |
-| Medicines | Native alarm | Exact alarm that rings, shows a full-screen alert on the lock screen, survives reboot | Android AlarmManager |
-| Medicines | Snooze | 5 / 10 / 15 min from the alarm screen; 10 min from the app | AlarmManager |
-| Appointments | List | Doctor/clinic + date + time; delete | SharedPreferences |
-| Appointments | Add to calendar | Opens the phone calendar with the event pre-filled | Phone calendar |
-
-Old commit messages mention a daily medicine checklist, stock tracking and a nutrition tracker. None of these exist in the code, so they are listed as new features in Part 5.
-
-### 2.1 Original data model
-
-**Server (PostgreSQL)**
-
-| Table | Column | Type | Notes |
-| --- | --- | --- | --- |
-| Users | id | integer | Primary key |
-| Users | name, email | string | email unique |
-| Users | password | string | bcrypt of the client-derived auth key |
-| Users | securityQuestion | string | Plaintext |
-| Users | securityAnswer | string | bcrypt of a client-side hash |
-| Reports | id | integer | Primary key |
-| Reports | doctorName, hospitalName, disease | string | Ciphertext from the phone |
-| Reports | reportDate | date | Plaintext so the server can sort |
-| Reports | imageUrl | string | Path under `uploads/` |
-| Reports | userId | integer | FK, indexed |
-
-**Phone**
-
-| Location | Holds |
-| --- | --- |
-| Secure storage `session_*` | user id, name, email, AES key |
-| SharedPreferences `offline_users` | Local accounts (hashes) |
-| SharedPreferences `offline_reports_<userId>` | Reports, fields encrypted |
-| SharedPreferences `medicine_reminders_v3` | Medicines + times |
-| SharedPreferences `appointments_v1` | Appointments |
-| App files `*.enc` | Encrypted images |
-
-### 2.2 Original API (`http://<PC-IP>:5000/api/auth`)
-
-| Method | Path | Auth | Body | Returns |
-| --- | --- | --- | --- | --- |
-| POST | /register | — | name, email, password, securityQuestion, securityAnswer | 201 + user |
-| POST | /login | — | email, password | JWT (1 h) + user |
-| POST | /get-security-question | — | email | question |
-| POST | /reset-password | — | email, answer, newPassword | 200 |
-| GET | /reports/:userId | JWT | — | reports |
-| POST | /add-report | JWT | multipart fields + `reportImage` | 201 + report |
-| PUT | /reports/:id | JWT | fields | report |
-| DELETE | /reports/:id | JWT | — | 200 |
-| GET | /uploads/:file | none | — | encrypted file |
-
----
-
-## 3. Original design and lessons learned
-
-### 3.1 Encryption design (as built)
-
-1. **Encryption key** = PBKDF2-SHA256(password, salt = email, 1,000 iterations) → 32 bytes. Never leaves the phone.
-2. **Auth key** = the same PBKDF2 with salt `email:auth_only`. Sent to the server instead of the password; the server bcrypts it.
-3. **Data** = AES-256-CBC with a random 16-byte IV, stored as Base64(IV + ciphertext). Applied to doctor, hospital, condition and image bytes.
-4. **Session** = user info + encryption key in `flutter_secure_storage` (Android Keystore).
-
-The idea is right: the server stores only ciphertext ("zero-knowledge"). The execution had the problems below.
-
-### 3.2 What went wrong — do not repeat these
-
-| # | Problem | Why it matters | Fix in the new version |
-| --- | --- | --- | --- |
-| 1 | `.env` (DB password, JWT secret) and `node_modules` committed to a public repo | Anyone could read the secrets | `.gitignore` from the first commit; `.env.example` only (fixed in commit `90c4e37`, secrets rotated) |
-| 2 | App stored the string `'server-token'` instead of the real JWT | Every protected request got 401; sync never worked, silently | Store the real token; show sync errors in the UI; test the API from the app on day one |
-| 3 | Key derived directly from the password | Password reset made all old data undecryptable | Random data key wrapped by a password key (Part 6.2) |
-| 4 | 1,000 PBKDF2 iterations, email as salt | Fast to brute-force | Argon2id or PBKDF2 ≥ 600k / scrypt, random per-user salt |
-| 5 | AES-CBC without a MAC | Tampered data isn't detected | AES-256-GCM (authenticated) |
-| 6 | Original photo left unencrypted in the image cache; `.enc` stored in a cache dir | Encryption bypassed; OS may delete the cache | Write only to the app's document dir; delete the original after encrypting |
-| 7 | Local IDs (timestamps) ≠ server IDs (integers) | Edit/delete hit the wrong record | Client-generated UUIDs everywhere |
-| 8 | Offline-created reports never uploaded | Data diverges between phone and server | Outbox table + sync engine (Part 6.3) |
-| 9 | Backup exported decrypted fields; import saved plaintext | Backup silently disabled encryption | Export raw ciphertext; test import/export round-trip |
-| 10 | `isOnline()` pinged google.com | Says "online" when the backend is down | Ping your own `/health` endpoint |
-| 11 | No rate limiting; security questions | Answers are guessable by brute force | Rate limit auth routes; replace questions with a recovery code |
-| 12 | No input validation; multer accepts any file type | Bad data and junk uploads | zod schemas on every route; file size + type checks |
-| 13 | `/uploads` publicly served | Anyone with a filename can download | Serve files through an authenticated route or signed URLs |
-| 14 | JWT 1 h, no refresh; logout left the token | Users silently lose sync after an hour | Short access token + refresh token; clear everything on logout |
-| 15 | Hardcoded PC IP in the app | Breaks whenever the network changes | `EXPO_PUBLIC_API_URL` env var; deploy the backend |
-| 16 | Data in SharedPreferences as JSON strings | No queries, whole list rewritten on every change | SQLite |
-| 17 | Almost no tests | Bugs like #2 and #9 went unnoticed | Unit tests for crypto/sync, API tests, CI |
-| 18 | "Key Concepts for Interviews" comments in code | Looks like generated, show-off code to a reviewer | Normal comments; explanations live in docs |
-
----
-
-## 4. New version: stack
-
-### 4.1 Mobile app
+### 2.1 Mobile app
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Framework | **Expo SDK 58** + React Native | Run on your phone via Expo Go with no Android Studio; cloud builds (EAS) when native code is needed |
-| Language | TypeScript (strict) | Catches bugs at compile time; expected in most RN jobs |
-| Navigation | expo-router | File-based routes, like Next.js |
+| Framework | **Expo (latest stable SDK — verify at init)** + React Native | Develop on-device with Expo Go; cloud builds (EAS) when native modules are needed |
+| Language | TypeScript (strict) | Catches bugs at compile time |
+| Navigation | expo-router | File-based routing |
 | Server data | TanStack Query | Caching, retries, loading/error states |
 | App state | Zustand | Small, simple global store (session, settings) |
-| Local database | expo-sqlite + Drizzle ORM | Real queries, migrations, typed tables |
+| Local database | expo-sqlite + Drizzle ORM | Typed queries, transactions, migrations |
 | Secrets | expo-secure-store | Android Keystore / iOS Keychain |
-| Crypto | @noble/ciphers (AES-GCM), @noble/hashes (Argon2id / scrypt / PBKDF2, HKDF), expo-crypto (random bytes) | Audited, pure JS, works in Expo Go |
-| Camera / images | expo-image-picker, expo-image-manipulator | Capture + resize before encrypting |
-| Files | expo-file-system | Encrypted files in the app's document dir |
-| Notifications | expo-notifications | Scheduled local reminders |
+| Crypto | `@noble/ciphers` (AES-256-GCM), `@noble/hashes` (Argon2id / scrypt, HKDF), `expo-crypto` (CSPRNG) | Audited, pure JS, works in Expo Go |
+| Camera / images | expo-image-picker, expo-image-manipulator | Capture/pick + resize before encrypting |
+| Files | expo-file-system | Encrypted blobs in the app's document directory |
+| Charts / trends | react-native-gifted-charts (or victory-native) | Vitals & lab trend graphs with reference bands |
+| Notifications | expo-notifications | Scheduled local reminders + action buttons |
 | PDF | expo-print + expo-sharing | HTML → PDF → share sheet |
-| File import | expo-document-picker | Backup restore |
-| Forms | react-hook-form + zod | Validation shared in style with the backend |
-| Biometrics | expo-local-authentication | Fingerprint app lock |
-| OCR (later) | ML Kit text recognition (needs a dev build) | On-device, private |
-| Tests | Jest + React Native Testing Library | Unit + component tests |
+| File import | expo-document-picker | Encrypted backup restore |
+| Forms | react-hook-form + zod | Client-side validation matching backend schemas |
+| Biometrics | expo-local-authentication | Fingerprint / biometric app lock |
+| OCR (v1.1, lab reports only) | ML Kit text recognition (dev build) | On-device, private; printed lab reports only |
+| Wearables (v1.2, optional) | `react-native-health-connect` (dev build) | Read synced smartwatch data via Android Health Connect |
+| Tests | Jest + React Native Testing Library | Unit, crypto, parser, sync, and component tests |
 
-**Expo Go limits:** exact alarm-clock behaviour (full-screen over the lock screen) and ML Kit need native code. They come in Phase 7 with a development build from EAS (cloud, free tier). Everything before that runs in Expo Go.
+**Expo Go boundary:** Core v1.0 runs entirely in Expo Go. Native integrations (ML Kit OCR in v1.1, Health Connect in v1.2, and optional native exact alarms) use an EAS development build.
 
-### 4.2 Backend
+### 2.2 Backend
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Runtime | Node.js LTS + TypeScript | Same language as the app |
-| Framework | Express 5 | You know it; huge ecosystem |
+| Runtime | Node.js LTS + TypeScript | Shared language with the mobile app |
+| Framework | Express 5 | Mature, minimal, native async error handling |
 | Database | PostgreSQL | Relational, free hosting (Neon) |
-| ORM | Prisma | Typed queries, migrations, Studio GUI |
-| Validation | zod | One schema validates and types each request |
-| Auth | JWT access (15 min) + refresh token (30 days, stored hashed, rotated) | Secure and doesn't log users out hourly |
-| Password hashing | argon2 (or bcrypt) of the client auth key | Industry standard |
-| Security | helmet, cors (allowlist), express-rate-limit | Headers, origin control, brute-force protection |
-| Files | Local disk in dev → S3-compatible storage (Cloudflare R2) in prod, signed URLs | Files aren't public; scales |
-| Logging | pino | Structured, fast |
-| Tests | Vitest or Jest + Supertest, test database | Real HTTP tests |
-| Local dev | Docker Compose for Postgres | One command to start the DB |
-| Docs | OpenAPI (e.g. zod-to-openapi) + Swagger UI | Interviewers can try your API |
-| Deploy | Render or Railway + Neon Postgres | Free tier, public URL |
+| ORM | Prisma | Typed queries, migrations, Studio |
+| Validation | zod | Single schema validates and types each request |
+| Auth | JWT access (15 min) + rotated hashed refresh tokens (30 days) | Secure sessions without frequent re-logins |
+| Key hashing | argon2 (or bcrypt) of client-derived `authKey` and `recoveryAuthKey` | Industry-standard server-side verifier |
+| Security | helmet, cors (allowlist), express-rate-limit | Security headers, origin control, brute-force defense |
+| Files | Local disk in dev → S3-compatible storage (Cloudflare R2) in prod, presigned PUT/GET URLs | Client uploads/downloads ciphertext directly; Node doesn't buffer 5 MB blobs |
+| Logging & ops | pino + request correlation IDs + scheduled cleanup job | Structured logs, request tracing, purge expired tokens / orphan files / old tombstones |
+| Tests | Vitest or Jest + Supertest + real Postgres | Real HTTP, DB, concurrency, and sync integration tests |
+| Local dev | Docker Compose for Postgres | One command to start the database |
+| Docs | OpenAPI (`zod-to-openapi`) + Swagger UI | Interactive API exploration |
+| Deploy | Render or Railway + Neon Postgres + Cloudflare R2 | Free-tier friendly, public URL |
 
 ---
 
-## 5. New version: features
+## 3. Features and milestones
 
-Priority: **P0** = needed for parity with the old app, **P1** = what makes it stand out, **P2** = extras if time allows.
+Priority: **P0** = core v1.0 must-have, **P1** = high-impact differentiator, **P2** = deferred post-v1.0.
 
-### 5.1 Parity (rebuild of existing features, done right)
+### 3.1 Core product features (v1.0)
 
 | # | Feature | Priority | Notes |
 | --- | --- | --- | --- |
-| F1 | Register / login / logout | P0 | Real JWT + refresh token; clear all local data on logout |
-| F2 | Account recovery | P0 | Recovery code shown once at signup (replaces security questions) |
-| F3 | Change password | P0 | Re-wraps the data key, so no data is lost |
-| F4 | Add report (camera or gallery) | P0 | Gallery picking is new; multi-page reports optional |
-| F5 | Report list, sort, filter, search | P0 | Search by text is new |
-| F6 | View / edit / delete report | P0 | Pinch-to-zoom image viewer |
-| F7 | Export reports to PDF | P0 | Same filter-based export |
-| F8 | Encrypted backup export/import | P0 | Round-trip tested |
-| F9 | Medicine reminders, multiple times/day | P0 | expo-notifications daily triggers |
+| F1 | Register / login / logout | P0 | Real JWT + rotated refresh tokens; logout clears local secrets & DB |
+| F2 | Account recovery | P0 | High-entropy recovery code shown once at signup (verifiable via `recoveryAuthKey`) |
+| F3 | Change password | P0 | Re-wraps `dataKey` and revokes old refresh tokens; zero data re-encryption |
+| F4 | Add report (camera or gallery) | P0 | `reportType` stored inside `encMeta` (`lab_report`, `prescription`, `scan`, `other`); resize → encrypt → save to document dir → delete temp original |
+| F5 | Report list, sort, filter, search | P0 | Offline thumbnails decrypted on the fly; filter by `reportType`, doctor, hospital, condition |
+| F6 | View / edit / delete report | P0 | Pinch-to-zoom viewer, soft delete synced across devices |
+| F7 | Export reports to PDF | P0 | Filter by doctor/condition/hospital → A4 PDF with images → share sheet |
+| F8 | Encrypted backup export/import | P0 | Raw ciphertext bundle; round-trip tested |
+| F9 | Medicine reminders (multiple times/day) | P0 | Scheduled local notifications |
 | F10 | Snooze | P0 | Notification action buttons |
-| F11 | Appointments + add to calendar | P0 | Plus an in-app reminder 1 day / 1 hour before |
-| F12 | Light / dark theme | P0 | Follows system, remembered |
-| F13 | Offline-first with sync | P0 | Works fully offline; syncs when the backend is reachable |
+| F11 | Appointments + add to calendar | P0 | Pre-filled phone calendar event + in-app reminder notifications |
+| F12 | Light / dark theme | P0 | Follows system, remembered in settings |
+| F13 | Offline-first sync | P0 | Full offline functionality; outbox + monotonic cursor sync |
+| F14 | Health metrics, vitals & trend graphs | P1 | Manual quick log for Sugar (`fasting`/`post_meal`/`random`), BP (paired sys/dia + pulse), Weight (+ auto BMI), SpO₂, and lab markers (HbA1c, lipid panel, TSH, Hemoglobin, Creatinine, Vitamin D). `1M/3M/6M/1Y/All` charts, shaded reference bands, deltas, tap-to-open linked report, non-medical-advice disclaimer |
+| F15 | Medicine dose log & daily checklist | P1 | Tap `Taken` / `Skipped` from notification or dashboard |
+| F16 | Adherence stats | P1 | Weekly % taken and streaks built on F15 |
+| F17 | Stock tracking + refill alerts | P1 | `stockCount` decoupled from metadata edits so offline dose logs never overwrite edits |
+| F18 | Biometric app lock | P1 | Gates app open via fingerprint/face unlock |
+| F19 | Share with doctor (zero-knowledge link) | P1 | Time-limited, revocable link to selected reports encrypted with a random key kept only in the URL fragment (`#key=...`) |
 
-### 5.2 New features
+### 3.2 Post-v1.0 milestones
 
-| # | Feature | Priority | Why it matters for placements |
+| # | Feature | Milestone | Notes |
 | --- | --- | --- | --- |
-| N1 | **OCR on reports**: extract doctor, date and test values from the photo | P1 | The headline feature: turns a photo gallery into structured data, on-device for privacy |
-| N2 | **Lab value trends**: chart HbA1c, glucose, cholesterol, etc. over time | P1 | Shows data modelling + charts; clear user value |
-| N3 | **Medicine log**: tap "Taken" / "Skipped" on each dose; daily checklist | P1 | Implements the checklist the old commits mention |
-| N4 | **Adherence stats**: % doses taken per week, streaks | P1 | Built on N3; nice dashboard |
-| N5 | **Stock tracking + refill alert**: pills left, alert at N days remaining | P1 | Implements the old "stock tracking" idea |
-| N6 | **Biometric app lock** | P1 | Small effort, strong privacy story |
-| N7 | **Share with doctor**: time-limited link to selected reports, decrypted only with a key in the link | P2 | Advanced E2EE design question you can talk about |
-| N8 | Family profiles (parent, child) under one account | P2 | Data modelling (one user, many profiles) |
-| N9 | Tags on reports (blood test, X-ray, prescription) | P2 | Better filtering |
-| N10 | Multi-language (English + Hindi/Telugu) | P2 | i18n experience |
-| N11 | Exact alarm-clock reminders (full-screen, survives reboot) | P2 | Native module via Expo config plugin; ports your Kotlin work |
-| N12 | Crash reporting (Sentry) | P2 | Production mindset |
+| M1 | **Lab-report-only OCR** | v1.1 (P1) | On-device ML Kit **strictly for printed `lab_report` items** (never handwritten doctor sheets/prescriptions). Parses top 8–10 common biomarkers + unit variants into a mandatory **Review & Edit** screen. Benchmarked against 10–15 anonymized text fixtures in Jest |
+| M2 | **Smartwatch sync (Health Connect)** | v1.2 (P2) | Read resting HR, SpO₂, steps, sleep, weight (plus BP/glucose if present) on app open; **aggregate locally** (avoid per-minute DB/sync floods) and deduplicate via external `recordId` (`source: 'health_connect'`). Note: budget watches vary in Health Connect support, and consumer watches don't measure clinical blood sugar |
+| M3 | Family profiles (parent, child) | Deferred | Multi-profile under one account |
+| M4 | Multi-language (EN + HI/TE) | Deferred | i18n |
+| M5 | Custom native exact alarm-clock module | Optional | Android full-screen alarm over lock screen via Expo config plugin |
+| M6 | Crash reporting (Sentry) | Deferred | Production observability |
 
-### 5.3 Engineering features (also resume material)
-
-- GitHub Actions CI: lint, type-check, tests for app and backend on every push.
-- EAS Build: downloadable APK from every release tag.
-- Backend deployed with a public URL and Swagger docs.
-- README with architecture diagram, screenshots, demo GIF, and a "Security design" section.
+### 3.3 Engineering deliverables
+- GitHub Actions CI: lint, type-check, unit + Supertest integration tests against a **real Postgres** service container on every push.
+- Failure-mode & chaos tests: wrong key, tampered ciphertext, **swapped GCM AAD**, concurrent 401 token-refresh race, duplicate `clientMutationId` push, stale `baseVersion` conflict, same-millisecond cursor pagination, offline delete sync.
+- EAS Build: downloadable APK attached to a GitHub Release.
+- Deployed backend with public URL, Swagger UI, `/health/live` + `/health/ready`, presigned R2 storage, and cleanup cron job.
+- Docs: `docs/THREAT_MODEL.md`, short ADRs in `docs/adr/`, architecture diagram, screenshots, 60-second demo GIF, and measured benchmarks.
 
 ---
 
-## 6. New version: design
+## 4. Architecture and design
 
-### 6.1 Data model
+### 4.1 High-level architecture
 
-All IDs are **UUIDs generated on the phone**, so a record has the same ID locally and on the server. Every synced table has `updatedAt` and `deletedAt` (soft delete, so deletions sync).
+```text
+┌──────────────────────────── Phone (Offline-first) ────────────────────────────┐
+│                                                                               │
+│  expo-router UI ──► features/ (reports, metrics, ocr, medicines, appts)       │
+│                         │                                                     │
+│       ┌─────────────────┼──────────────────┐                                  │
+│       ▼                 ▼                  ▼                                  │
+│  SQLite + Drizzle   crypto/ (noble)   notifications/                          │
+│  (tables + outbox)  (AES-256-GCM+AAD) (local alarms)                          │
+│       │                                                                       │
+│       ▼                                                                       │
+│  sync/ engine ──► api/client (JWT + serialized refresh lock)                  │
+│  expo-secure-store (tokens + dataKey)                                         │
+│  expo-file-system (encrypted blobs in DocumentDir)                            │
+└──────────────────────────┬────────────────────────────────────────────────────┘
+                           │ HTTPS (/api/v1)          Direct presigned PUT/GET
+                           ▼                                     ▼
+               ┌───────────────────────┐              ┌────────────────────┐
+               │ Express 5 + Prisma    │              │ Cloudflare R2 / S3 │
+               │  ├─ /auth/*           │              │ (encrypted blobs)  │
+               │  ├─ /sync/{push,pull} │              └────────────────────┘
+               │  ├─ /files/*          │
+               │  ├─ /shares/*         │
+               │  └─ jobs/ (cleanup)   │
+               └───────────┬───────────┘
+                           ▼
+                    ┌─────────────┐
+                    │ PostgreSQL  │
+                    └─────────────┘
+```
 
-**Server (Prisma)**
+### 4.2 Data model
+
+All IDs are **UUIDs generated on the client**, so every record has the same ID locally and on the server. Every synced table carries `version` (optimistic concurrency), `changeSeq` (server-assigned monotonic `BIGSERIAL` cursor for pulls), `updatedAt` (server-assigned on commit), and `deletedAt` (soft delete so deletions sync).
+
+**Server (Prisma / PostgreSQL)**
 
 | Table | Columns | Notes |
 | --- | --- | --- |
-| User | id, email (unique), name, authKeyHash, kdfSalt, kdfParams, wrappedDataKey, recoveryWrappedDataKey, createdAt | Server never sees the password or data key |
-| RefreshToken | id, userId, tokenHash, expiresAt, revokedAt | Rotated on every refresh |
-| Report | id, userId, encMeta, reportDate, fileKey, updatedAt, deletedAt | `encMeta` = one encrypted JSON blob (doctor, hospital, condition, tags, OCR text) |
-| LabValue | id, userId, reportId, encData, measuredOn, updatedAt, deletedAt | One test result (N2) |
-| Medicine | id, userId, encData, updatedAt, deletedAt | name, dose, times, stock |
-| DoseLog | id, userId, medicineId, scheduledFor, status (taken/skipped), updatedAt | N3/N4 |
-| Appointment | id, userId, encData, at, updatedAt, deletedAt | |
+| User | id, email (unique), name, authKeyHash, recoveryAuthKeyHash, kdfSalt, kdfParams, wrappedDataKey, recoveryWrappedDataKey, createdAt | Server never sees password, recovery code, or `dataKey` |
+| RefreshToken | id, userId, tokenHash, expiresAt, revokedAt | Rotated on refresh; all revoked on password change/recovery |
+| SyncMutation | clientMutationId (PK), userId, tableName, recordId, responseVersion, createdAt | Idempotency log so retried pushes never duplicate rows or double-decrement stock |
+| Report | id, userId, encMeta, reportDate, fileKey, version, changeSeq, updatedAt, deletedAt | `encMeta` = encrypted JSON (`reportType`: `lab_report` \| `prescription` \| `scan` \| `other`, doctor, hospital, condition, notes) |
+| HealthReading | id, userId, reportId (nullable), encData, measuredOn, version, changeSeq, updatedAt, deletedAt | Unified table for **vitals** (`reportId = null`: sugar, BP, weight, SpO₂), **lab markers** (manual or OCR from `lab_report`), and future **wearable aggregates** (`source: 'health_connect'`). `encData` = `{ metricKey, category: 'vital' \| 'lab', source: 'manual' \| 'ocr' \| 'health_connect', externalId?, value, unit, context?, notes? }` |
+| Medicine | id, userId, encData, stockCount, version, changeSeq, updatedAt, deletedAt | `stockCount` kept separate from `encData` (delta mutations) so offline dose logs don't overwrite unrelated metadata edits |
+| DoseLog | id, userId, medicineId, scheduledFor, status (`taken`/`skipped`), version, changeSeq, updatedAt | F15/F16 |
+| Appointment | id, userId, encData, at, version, changeSeq, updatedAt, deletedAt | F11 |
+| ShareLink | id, userId, encPayload, expiresAt, revokedAt, createdAt | F19 zero-knowledge share link; decryption key lives ONLY in URL fragment `#key=...` |
 
-Rule of thumb: encrypt everything except what the server must sort or filter on (dates, IDs, status).
+**Modeling rules for `HealthReading`:**
+- **Blood pressure** is a paired object (`{ systolic, diastolic, pulse? }`), plotted as a dual-line / band chart—never a single scalar.
+- **Blood sugar** requires a `context` (`fasting` \| `post_meal` \| `random`) so charts never mix incompatible readings on one line.
+- **Units** are stored explicitly (`mg/dL`, `mmol/L`, `kg`, `lbs`, `mmHg`, `%`) and normalized before plotting or aggregating.
+- **BMI** is computed client-side from stored height (encrypted in settings) + `weight` readings—never stored redundantly.
+- **Wearable data (v1.2):** always aggregate locally (e.g., daily resting HR, min/max/avg, total steps, sleep duration) and deduplicate with `externalId`. Never stream raw per-minute readings into the sync outbox.
 
-**Phone (SQLite)** mirrors the server tables, plus:
+Rule of thumb: encrypt everything except what the server must sort, filter, or cursor on (IDs, timestamps, `version`, `changeSeq`, `status`).
+
+**Phone (SQLite)** mirrors the synced tables, plus:
 
 | Table | Purpose |
 | --- | --- |
-| outbox | Pending changes: id, table, recordId, operation, createdAt, attempts |
-| sync_state | lastPulledAt per table |
-| settings | theme, biometric lock on/off |
+| `outbox` | Pending mutations: `clientMutationId`, table, recordId, operation, `baseVersion`, payload, createdAt, attempts |
+| `sync_state` | `lastChangeSeq` (monotonic server cursor) |
+| `settings` | theme, biometric lock on/off, encrypted height/unit prefs |
 
-### 6.2 Encryption design
+### 4.3 Encryption design
 
 ```text
-password ──Argon2id(salt)──► masterKey ──HKDF("auth")──► authKey ──► sent to server, server hashes it
-                                    └────HKDF("wrap")──► wrapKey
+password ──Argon2id/scrypt(kdfSalt, kdfParams)──► masterKey ──HKDF("auth")──► authKey ──► server stores hash
+                                                            └─HKDF("wrap")──► wrapKey
+
+recoveryCode (high-entropy random, shown once) ──HKDF("recovery-auth")──► recoveryAuthKey ──► server stores hash
+                                               └─HKDF("recovery-wrap")──► recoveryWrapKey
+
 dataKey (random 32 bytes, made once at signup)
-   wrappedDataKey         = AES-GCM(wrapKey,     dataKey)  ──► stored on server + phone
-   recoveryWrappedDataKey = AES-GCM(recoveryKey, dataKey)  ──► stored on server
-every record / file       = AES-GCM(dataKey, data, random 12-byte nonce)
+   wrappedDataKey         = AES-GCM(wrapKey,         dataKey, nonce, AAD = userId|user|wrappedDataKey)
+   recoveryWrappedDataKey = AES-GCM(recoveryWrapKey, dataKey, nonce, AAD = userId|user|recoveryWrappedDataKey)
+
+every record / file = AES-GCM(dataKey, plaintext, random 12-byte nonce, AAD = userId|table|recordId)
 ```
 
-- **Login on a new phone:** fetch salt → derive keys → log in with authKey → download wrappedDataKey → unwrap with wrapKey.
-- **Change password:** unwrap dataKey with the old password, wrap it with the new one, upload. No data is re-encrypted.
-- **Forgot password:** the user enters the **recovery code** (shown once at signup) → unwraps recoveryWrappedDataKey → sets a new password. Without the code, the data cannot be recovered. That is the price of zero-knowledge; say so in the UI.
-- **On the phone:** the dataKey is kept in expo-secure-store after login, so the app opens without the password (optionally behind biometrics).
-- **KDF cost:** pure-JS Argon2id/scrypt is slow on phones. Measure on a real device and tune so derivation takes about 0.5–1 s; store the parameters (`kdfParams`) per user so you can raise them later.
+- **Why AAD matters:** binding `userId|table|recordId` into AES-GCM's Associated Authenticated Data stops a malicious/compromised server from swapping ciphertext blobs between two records or two users without failing authentication.
+- **Login on a new phone:** `/auth/prelogin` returns salt + params → derive keys → log in with `authKey` → download `wrappedDataKey` → unwrap with `wrapKey`.
+- **Preventing email enumeration on `/auth/prelogin`:** for unknown emails, return a deterministic fake salt (HMAC of the email with a server secret) and default `kdfParams` so callers can't probe registered addresses.
+- **Change password:** unwrap `dataKey` with the old password, re-wrap with the new `wrapKey`, upload `newAuthKey` + `newWrappedDataKey`, and revoke all existing refresh tokens. Zero records need re-encryption.
+- **Verifiable recovery protocol:** user enters the recovery code → phone derives `recoveryAuthKey` (sent to server to verify against `recoveryAuthKeyHash`, rate-limited) and `recoveryWrapKey` (unwraps `recoveryWrappedDataKey` locally) → phone sets new `authKey` + `wrappedDataKey` and server revokes all refresh tokens. Without the recovery code, data is unrecoverable—make this unmistakable in the UI.
+- **On the phone:** `dataKey` stays in `expo-secure-store` after login (optionally behind biometrics).
+- **KDF cost & memory:** benchmark pure-JS Argon2id vs scrypt on a real mid-range Android phone (target ~0.5–1 s UX) and document exact parameters and timings in `docs/THREAT_MODEL.md`. Store `kdfParams` per user so costs can be raised over time.
+- **Image memory limits:** resize/compress before encrypting and enforce a strict max file size (e.g., 5 MB) to prevent out-of-memory crashes on budget devices.
+- **Doctor share link (F19):** encrypt selected report bundle/files with a fresh random `shareKey`, upload ciphertext + expiry, and place `#key=<base64url(shareKey)>` in the URL fragment. Browsers never transmit the fragment to the server, keeping the link zero-knowledge and revocable.
+- **Threat model:** `docs/THREAT_MODEL.md` explicitly distinguishes what E2EE protects (DB leak, malicious storage admin) from what it does *not* hide (metadata: `reportDate`, `measuredOn`, record counts, access timestamps, IPs; compromised app binary or rooted device).
 
-### 6.3 Sync design
+### 4.4 Sync design
 
-1. Every local write goes to SQLite **and** adds a row to `outbox`, in one transaction.
-2. **Push:** when online, send outbox rows in order to `POST /sync/push`. Delete each row once the server accepts it. On failure, retry with backoff.
-3. **Pull:** `GET /sync/pull?since=<lastPulledAt>` returns everything changed since then, deletions included. Apply it locally and save the new `lastPulledAt`.
-4. **Conflicts:** last write wins, by `updatedAt`. Simple and explainable; mention it as a trade-off.
-5. **Files:** upload encrypted files first, then push the record that references them.
-6. **Online check:** `GET /health` on your own backend, plus NetInfo for connectivity changes.
+1. Every local write updates SQLite **and** inserts an `outbox` row (fresh UUID `clientMutationId` + current `baseVersion`) in one transaction.
+2. **Push:** send outbox rows in order to `POST /sync/push`. Inside a DB transaction, the server checks `SyncMutation` for `clientMutationId` (idempotent replay returns the prior result), verifies `baseVersion` (optimistic concurrency), assigns a new `version`, server `updatedAt`, and monotonic `changeSeq`, and returns the result (or a `409` conflict payload with the server row so the client can reconcile or fork a conflict copy instead of silently overwriting).
+3. **Pull:** `GET /sync/pull?cursor=<lastChangeSeq>&limit=100` returns all changed/deleted rows strictly after `cursor`, ordered by `changeSeq ASC`. Paginate until empty, then persist the new `lastChangeSeq`. Avoids dropped rows from clock drift or same-millisecond commits.
+4. **Files:** in dev upload ciphertext to `/files`; in prod request a presigned PUT URL (`/files/upload-url`), upload encrypted bytes straight to R2/S3, then push the `Report` referencing `fileKey`.
+5. **Auth refresh lock:** the mobile API client serializes concurrent `401` responses behind a single in-flight `/auth/refresh` promise so parallel requests never invalidate each other's rotated refresh tokens.
+6. **Online check:** `GET /health/ready` on our own backend + NetInfo connectivity listener.
 
-### 6.4 New API (`/api/v1`)
+### 4.5 API (`/api/v1`)
 
 | Method | Path | Auth | Purpose |
 | --- | --- | --- | --- |
-| GET | /health | — | Liveness + DB check |
-| POST | /auth/prelogin | — | email → kdfSalt, kdfParams |
-| POST | /auth/register | — | email, name, authKey, kdfSalt, kdfParams, wrappedDataKey, recoveryWrappedDataKey |
-| POST | /auth/login | — | email, authKey → access + refresh tokens, wrappedDataKey |
-| POST | /auth/refresh | refresh | Rotate tokens |
+| GET | /health/live | — | Process liveness |
+| GET | /health/ready | — | DB connectivity readiness |
+| POST | /auth/prelogin | — | email → `kdfSalt`, `kdfParams` (deterministic fake salt for unknown emails) |
+| POST | /auth/register | — | email, name, `authKey`, `recoveryAuthKey`, `kdfSalt`, `kdfParams`, `wrappedDataKey`, `recoveryWrappedDataKey` |
+| POST | /auth/login | — | email, `authKey` → access + refresh tokens, `wrappedDataKey` |
+| POST | /auth/refresh | refresh | Rotate refresh token |
 | POST | /auth/logout | access | Revoke refresh token |
-| POST | /auth/change-password | access | new authKey + new wrappedDataKey |
-| POST | /auth/recover | — | email + proof from recovery key → reset authKey + wrappedDataKey |
-| POST | /sync/push | access | Batch of changes |
-| GET | /sync/pull?since= | access | Changes since a time |
-| POST | /files | access | Upload encrypted file → fileKey |
-| GET | /files/:fileKey | access | Download (or redirect to a signed URL) |
-| DELETE | /account | access | Delete the account and all its data |
+| POST | /auth/change-password | access | new `authKey` + new `wrappedDataKey`; revokes old refresh tokens |
+| POST | /auth/recover | — | email + `recoveryAuthKey` + new `authKey` + new `wrappedDataKey`; revokes old refresh tokens |
+| POST | /sync/push | access | Idempotent batch (`clientMutationId`, `baseVersion`) → `version` / `changeSeq` or conflict |
+| GET | /sync/pull?cursor=&limit= | access | Paginated changes strictly after `changeSeq` |
+| POST | /files/upload-url | access | Request presigned PUT URL (prod R2) or dev upload token → `fileKey` |
+| POST | /files | access | Upload encrypted file in dev (strict size/type check) → `fileKey` |
+| GET | /files/:fileKey | access | Authenticated download or redirect to short-lived presigned GET URL |
+| POST | /shares | access | Create zero-knowledge doctor share link (ciphertext + expiry) → `shareId` |
+| GET | /shares/:shareId | — | Fetch encrypted share bundle if valid (key stays in `#key=` fragment) |
+| DELETE | /shares/:shareId | access | Revoke share link |
+| DELETE | /account | access | Delete account, files, and all associated data |
 
-Auth routes are rate limited (for example 5 attempts per 15 min per IP + email). Every body is validated with zod.
+Auth routes (including `/prelogin` and `/recover`) are rate limited (e.g., 5 attempts per 15 min per IP + email). Every body is validated with zod.
 
 ---
 
-## 7. New version: project structure
+## 5. Project structure
 
 ```text
-meditrack/                         (new repo, or new folders in this repo)
-├── .github/workflows/ci.yml       Lint + type-check + tests for both apps
+MT/
+├── .github/workflows/ci.yml       Lint + type-check + tests (real Postgres service)
+├── .gitignore
 ├── README.md
 ├── docs/
-│   └── architecture.md            Diagrams from Part 6
+│   ├── PROJECT_GUIDE.md
+│   ├── THREAT_MODEL.md            E2EE guarantees, leaked metadata, KDF params/timings
+│   └── adr/                       Short Architecture Decision Records
 │
 ├── server/
 │   ├── package.json
@@ -401,16 +285,18 @@ meditrack/                         (new repo, or new folders in this repo)
 │   │   └── migrations/
 │   ├── src/
 │   │   ├── index.ts               Start server
-│   │   ├── app.ts                 Build the Express app (importable by tests)
+│   │   ├── app.ts                 Build Express app (importable by tests)
 │   │   ├── config/env.ts          Validate env vars with zod at startup
-│   │   ├── lib/                   prisma client, logger, tokens
-│   │   ├── middleware/            auth, validate(schema), rateLimit, errorHandler
+│   │   ├── lib/                   prisma client, logger, tokens, storage (disk / R2)
+│   │   ├── jobs/                  Cleanup expired tokens, orphan files, aged tombstones
+│   │   ├── middleware/            auth, requestId, validate(schema), rateLimit, errorHandler
 │   │   └── modules/
-│   │       ├── auth/              auth.routes.ts, auth.controller.ts, auth.service.ts, auth.schemas.ts
+│   │       ├── auth/              routes, controller, service, schemas
 │   │       ├── sync/
 │   │       ├── files/
+│   │       ├── shares/            Zero-knowledge doctor share links
 │   │       └── account/
-│   └── tests/                     Supertest API tests against a test DB
+│   └── tests/                     Supertest API + sync conflict/idempotency tests
 │
 └── mobile/
     ├── package.json
@@ -422,160 +308,160 @@ meditrack/                         (new repo, or new folders in this repo)
     │   ├── (auth)/                login.tsx, register.tsx, recover.tsx
     │   └── (app)/
     │       ├── _layout.tsx        Tab bar
-    │       ├── index.tsx          Dashboard
-    │       ├── reports/           index.tsx, new.tsx, [id].tsx
+    │       ├── index.tsx          Dashboard (today's doses, key trend cards, quick actions)
+    │       ├── reports/           index.tsx, new.tsx, [id].tsx, share.tsx
+    │       ├── metrics/           index.tsx (trend charts), new.tsx (quick log), [metricKey].tsx
     │       ├── medicines/         index.tsx, new.tsx, [id].tsx
     │       ├── appointments/      index.tsx, new.tsx
-    │       └── settings.tsx       Theme, biometrics, backup, change password, logout
+    │       └── settings.tsx       Theme, biometrics, height/units, backup, change password, logout
     ├── src/
-    │   ├── crypto/                kdf.ts, aead.ts, keys.ts (+ tests)
+    │   ├── crypto/                kdf.ts, aead.ts (with AAD), keys.ts, share.ts (+ tests)
     │   ├── db/                    schema.ts (Drizzle), client.ts, migrations/
     │   ├── sync/                  outbox.ts, push.ts, pull.ts, engine.ts (+ tests)
-    │   ├── api/                   client.ts (fetch + token refresh), endpoints.ts
-    │   ├── features/              reports/, medicines/, appointments/ — hooks + business logic
+    │   ├── api/                   client.ts (fetch + serialized refresh lock), endpoints.ts
+    │   ├── features/              reports/, metrics/, ocr/ (lab parser + fixtures), wearables/ (v1.2), medicines/, appointments/
     │   ├── notifications/         schedule.ts, handlers.ts
     │   ├── store/                 session.ts, settings.ts (Zustand)
-    │   ├── components/            Shared UI (Button, Input, Card, EmptyState)
+    │   ├── components/            Shared UI (Button, Input, Card, EmptyState, ChartCard)
     │   └── theme/                 colors.ts, spacing.ts
     └── __tests__/
 ```
 
-Keep screens thin: a screen calls a hook in `features/`, which uses `db/`, `crypto/` and `sync/`. That separation is what makes the logic testable.
+Keep screens thin: screens call hooks in `src/features/`, which coordinate `db/`, `crypto/`, and `sync/`.
 
 ---
 
-## 8. Build roadmap
+## 6. Build roadmap
 
-Work one phase at a time. Don't start a phase until the previous one meets its **Done when** line. Commit at the end of every task.
+Complete each phase's **Done when** check before starting the next. Commit at the end of every task.
 
 ### Phase 0 — Setup (1–2 days)
-- [ ] New repo (or `server/` + `mobile/` folders) with `.gitignore` for Node, Expo and `.env` from the first commit
-- [ ] `server/`: TypeScript + Express + `GET /health`; Postgres via Docker Compose; Prisma connected
-- [ ] `mobile/`: `npx create-expo-app@latest mobile` (TypeScript template); runs in Expo Go on your phone
-- [ ] `EXPO_PUBLIC_API_URL` set; the app calls `/health` and shows "Server OK"
-- [ ] ESLint + Prettier in both
+- [ ] Scaffold `server/` and `mobile/` inside this repo (`.gitignore` already covers Node, Expo, and `.env`)
+- [ ] `server/`: TypeScript + Express 5 + `GET /health/live` & `/health/ready`; Postgres via Docker Compose; Prisma connected
+- [ ] `mobile/`: `npx create-expo-app@latest mobile` (latest stable Expo SDK, TypeScript template); runs in Expo Go
+- [ ] `EXPO_PUBLIC_API_URL` configured; app displays status from `/health/ready`
+- [ ] ESLint + Prettier in both packages
 
-**Done when:** the phone shows "Server OK" from your backend.
-**Learn:** TypeScript basics, React components/props/state, Expo Go, Express routing, Prisma schema + migrate.
+**Done when:** your phone displays "Server OK" from the live local backend.
 
 ### Phase 1 — Crypto core (2–3 days)
-- [ ] `crypto/kdf.ts`: Argon2id (or scrypt) → masterKey; HKDF → authKey, wrapKey. Time it on your phone
-- [ ] `crypto/aead.ts`: AES-256-GCM encrypt/decrypt for strings and bytes
-- [ ] `crypto/keys.ts`: generate dataKey, wrap/unwrap, recovery code generation
-- [ ] Jest tests: round-trips, wrong key fails, tampered ciphertext fails, change-password keeps data readable
+- [ ] `crypto/kdf.ts`: Argon2id (or scrypt fallback) → `masterKey`; HKDF → `authKey`, `wrapKey`; benchmark on a real phone
+- [ ] `crypto/aead.ts`: AES-256-GCM encrypt/decrypt for strings and bytes **with mandatory AAD** (`userId|table|recordId`)
+- [ ] `crypto/keys.ts`: random `dataKey`, wrap/unwrap with AAD, recovery code + `recoveryAuthKey` + `recoveryWrapKey`
+- [ ] Jest tests: round-trips, wrong key fails, tampered ciphertext fails, **swapped AAD fails**, password re-wrap keeps data readable, recovery works
 
-**Done when:** all crypto tests pass and key derivation takes under ~1 s on your phone.
-**Learn:** symmetric encryption, nonces, authenticated encryption, KDFs, why salts exist.
+**Done when:** all crypto tests pass and key derivation takes ~0.5–1 s on a real phone.
 
 ### Phase 2 — Auth (3–4 days)
-- [ ] Server: User + RefreshToken models; prelogin, register, login, refresh, logout; zod validation; rate limiting; Supertest tests
-- [ ] Mobile: register (shows recovery code once), login, logout screens with react-hook-form + zod
-- [ ] Session store (Zustand) + tokens and dataKey in secure-store; auth gate in `app/_layout.tsx`
-- [ ] API client that refreshes the access token automatically on 401
+- [ ] Server: `User` + `RefreshToken` models; `prelogin` (fake-salt fallback), `register`, `login`, `refresh`, `logout`, `change-password`, `recover`; zod validation; rate limiting; Supertest tests
+- [ ] Mobile: register (shows recovery code once), login, recover, logout screens with `react-hook-form` + `zod`
+- [ ] Zustand session store + tokens/`dataKey` in `expo-secure-store`; auth gate in `app/_layout.tsx`
+- [ ] API client with **serialized refresh lock** for concurrent `401` responses
 
-**Done when:** you can register, close the app, reopen it still logged in, and a request after 15 min still works.
-**Learn:** JWT, refresh-token rotation, password hashing, protected routes in expo-router.
+**Done when:** registration, persistence across restarts, recovery code reset, and concurrent token refreshes after expiry all pass.
 
-### Phase 3 — Reports, offline (4–5 days)
-- [ ] SQLite + Drizzle schema for reports; migrations
-- [ ] Add report: camera or gallery → resize → encrypt → save file in document dir → delete original
-- [ ] List with thumbnails, sort, filter, search; detail view with zoom; edit; delete
-- [ ] Component tests for the list and form
+### Phase 3 — Reports & health metrics, offline (5–6 days)
+- [ ] SQLite + Drizzle schema for `Report` (`reportType` inside `encMeta`) and unified `HealthReading` (with `source` field); migrations
+- [ ] Add report: camera/gallery → pick type (`lab_report`, `prescription`, `scan`, `other`) → resize → encrypt (size cap) → save to document dir → delete temp original
+- [ ] Gallery with thumbnails, sort, filter by type/doctor/hospital/condition, search, zoom viewer, edit, soft delete
+- [ ] **Health metrics & trend graphs (manual entry):** Sugar (`fasting`/`post_meal`/`random`), BP (paired `systolic`/`diastolic` + pulse), Weight (+ client-computed BMI), SpO₂, and lab markers; `1M/3M/6M/1Y/All` charts, shaded reference bands, deltas, non-medical-advice disclaimer
+- [ ] Component & validation tests
 
-**Done when:** everything works in airplane mode and survives an app restart.
-**Learn:** SQLite, file system, image handling, FlatList performance.
+**Done when:** reports, vitals, and trend graphs work cleanly in airplane mode and survive restarts.
 
-### Phase 4 — Sync (4–5 days)
-- [ ] Server: Report model, `/sync/push`, `/sync/pull`, `/files` upload/download with auth
-- [ ] Mobile: outbox, push, pull, sync engine on app start + reconnect + pull-to-refresh
-- [ ] Sync status indicator in the UI (synced / pending / error)
-- [ ] Tests: offline create → online sync; delete syncs; conflict resolution
+### Phase 4 — Sync (5–6 days)
+- [ ] Server: `Report`, `HealthReading`, `SyncMutation` models; `POST /sync/push` (`clientMutationId` + `baseVersion` + `changeSeq`), `GET /sync/pull?cursor=`, `/files` (+ presigned PUT/GET R2 abstraction)
+- [ ] Mobile: `outbox`, push, paginated pull by `lastChangeSeq`, sync engine on app start + reconnect + pull-to-refresh
+- [ ] Visible sync status indicator (`synced` / `pending` / `conflict` / `error`)
+- [ ] Tests: offline create → sync, duplicate push retry, stale `baseVersion` conflict, same-ms cursor pull, offline delete sync
 
-**Done when:** a report added offline on phone A appears on phone B (or after reinstalling) once online.
-**Learn:** offline-first architecture, idempotency, eventual consistency.
+**Done when:** offline edits/reports on device A sync cleanly to device B (or after reinstall), and retries never duplicate rows.
 
 ### Phase 5 — Medicines and appointments (4–5 days)
 - [ ] Medicines: multiple daily times, local notifications, snooze action
-- [ ] Dose log (N3): Taken / Skipped from the notification or the app; daily checklist on the dashboard
-- [ ] Stock + refill alert (N5); adherence stats (N4)
-- [ ] Appointments: list, add to calendar, reminder notifications
-- [ ] Both synced through the same engine
+- [ ] Dose log (F15): `Taken` / `Skipped` from notification or dashboard checklist
+- [ ] Stock + refill alert (F17, decoupled `stockCount`) and adherence stats (F16)
+- [ ] Appointments: list, add to phone calendar, reminder notifications
+- [ ] Synced through the same outbox/cursor engine
 
-**Done when:** a reminder fires with the app closed, and tapping "Taken" logs the dose.
-**Learn:** notification scheduling, background behaviour, Android notification permissions.
+**Done when:** reminders fire while the app is closed, and tapping `Taken` logs the dose and decrements stock without clobbering concurrent medicine edits.
 
-### Phase 6 — Export, backup, settings (2–3 days)
-- [ ] PDF export by doctor/condition/hospital with images (expo-print)
-- [ ] Encrypted backup export/import with a round-trip test
-- [ ] Settings: theme (remembered), biometric lock (N6), change password, delete account
+### Phase 6 — Export, backup, share link & settings (v1.0 milestone, 3–4 days)
+- [ ] Filtered PDF export with images (`expo-print`)
+- [ ] Encrypted backup export/import (raw ciphertext) with round-trip test
+- [ ] **Doctor share link (F19):** encrypt selected reports with random `shareKey` stored only in `#key=...`; time-limited & revocable
+- [ ] Settings: theme (remembered), height/unit prefs (BMI), biometric lock (F18), change password, delete account
 
-**Done when:** export → reinstall → import restores everything, and change password keeps all data readable.
+**Done when (v1.0 shippable):** export → reinstall → import restores everything, password change preserves readability, and doctor share links decrypt in-browser without exposing the key to the server.
 
-### Phase 7 — Stand-out features (1–2 weeks)
-- [ ] EAS development build (needed for native modules)
-- [ ] OCR (N1): extract text on-device; pre-fill doctor/date; parse lab values
-- [ ] Lab trends (N2): chart per test over time
-- [ ] Optional: exact alarm-clock reminders (N11) via a config plugin, porting your Kotlin code
+### Phase 7 — Lab-report-only OCR (v1.1, 1–2 weeks)
+- [ ] EAS development build
+- [ ] **OCR strictly for printed `lab_report` items** (never handwritten doctor sheets/prescriptions): on-device ML Kit → parser targeting top 8–10 biomarkers + unit variants → mandatory **Review & Edit** screen saving `HealthReading` rows linked via `reportId` (`source: 'ocr'`)
+- [ ] Benchmark parser on 10–15 anonymized sample report fixtures in Jest (record exact precision/recall)
 
-**Done when:** scanning a real lab report fills the form and adds points to a trend chart.
+**Done when:** scanning a printed lab report pre-fills biomarker rows for confirmation and adds clickable points to the trend charts.
+
+### Phase 7b (Optional) — Smartwatch sync via Health Connect (v1.2)
+- [ ] Android Health Connect read permissions for resting HR, SpO₂, steps, sleep, weight (plus BP/glucose if available)
+- [ ] Local daily aggregation + `externalId` deduplication into `HealthReading` (`source: 'health_connect'`) on app open / pull-to-refresh
+- [ ] Verify using Android Health Connect Toolbox
 
 ### Phase 8 — Ship it (2–3 days)
-- [ ] GitHub Actions CI for both apps
-- [ ] Deploy backend (Render/Railway + Neon); Swagger docs live
+- [ ] GitHub Actions CI (lint, type-check, unit tests, Supertest against real Postgres service container)
+- [ ] Cleanup cron job (expired refresh tokens, orphan R2 files, aged tombstones) + request IDs + structured `pino` logs
+- [ ] Deploy backend (Render/Railway + Neon + Cloudflare R2); Swagger docs live
 - [ ] EAS Build APK attached to a GitHub Release
-- [ ] README: architecture diagram, security design, screenshots, 60-second demo GIF
-- [ ] Remove the old `md_nt/` and `backend/` (or archive them in a branch)
+- [ ] Finish `docs/THREAT_MODEL.md`, `docs/adr/`, and README (architecture diagram, security design, screenshots, 60-second demo GIF, measured metrics)
 
-**Done when:** a stranger can install the APK from your README and use the app against your deployed server.
+**Done when:** anyone can install the APK from the README and verify every feature against the deployed API.
 
 ---
 
-## 9. Learning resources and interview prep
+## 7. Learning resources and key design questions
 
-### 9.1 Resources (official docs first)
+### 7.1 Official docs & references
 
 | Topic | Resource |
 | --- | --- |
-| TypeScript | TypeScript Handbook — typescriptlang.org/docs/handbook |
-| React | react.dev/learn (do the whole "Learn" section) |
+| TypeScript | typescriptlang.org/docs/handbook |
+| React | react.dev/learn |
 | React Native | reactnative.dev/docs/getting-started |
-| Expo | docs.expo.dev (Tutorial, then guides for router, sqlite, notifications, EAS) |
+| Expo | docs.expo.dev (router, sqlite, notifications, EAS) |
 | TanStack Query | tanstack.com/query/latest/docs |
 | Drizzle + Expo SQLite | orm.drizzle.team (Expo SQLite guide) |
-| Express | expressjs.com |
-| Prisma | prisma.io/docs (Getting started → Postgres) |
+| Express 5 | expressjs.com |
+| Prisma | prisma.io/docs |
 | zod | zod.dev |
 | Password storage | OWASP Password Storage Cheat Sheet |
 | JWT / sessions | OWASP JSON Web Token Cheat Sheet |
-| Crypto library | github.com/paulmillr/noble-ciphers and noble-hashes READMEs |
-| Offline-first | "Local-first software" essay by Ink & Switch |
+| Crypto primitives | `github.com/paulmillr/noble-ciphers` and `noble-hashes` |
+| Offline-first | "Local-first software" essay (Ink & Switch) |
+| Android Health Connect | developer.android.com/health-and-fitness/guides/health-connect |
 
-### 9.2 Questions you should be able to answer
+### 7.2 Questions you should be able to answer
 
 **Security**
-1. Why derive an auth key instead of sending the password, and what does the server store?
-2. Why wrap a random data key instead of encrypting with the password-derived key?
-3. What does GCM give you that CBC doesn't? Why must a nonce never repeat with the same key?
-4. Why Argon2id over SHA-256 for passwords? What do salt and cost parameters do?
-5. What happens if a user forgets both password and recovery code? Why is that acceptable?
-6. Access vs refresh tokens: why rotate refresh tokens and store only their hashes?
+1. Why derive an `authKey` instead of sending the password, and what does the server store?
+2. Why wrap a random `dataKey` instead of encrypting records directly with the password-derived key?
+3. What does AES-GCM provide over CBC, why must nonces never repeat, and what attack does binding AAD (`userId|table|recordId`) prevent?
+4. Why Argon2id/scrypt over SHA-256? How did you choose and benchmark KDF cost parameters on real Android hardware?
+5. How does `/auth/recover` verify possession of the recovery code without exposing `recoveryKey`?
+6. How does `/auth/prelogin` prevent email enumeration?
+7. Why rotate refresh tokens, store only hashes, and serialize concurrent `401` refresh calls?
+8. How do zero-knowledge doctor share links keep decryption keys out of server logs?
+9. What metadata does this E2EE design *still* leak?
 
-**Architecture**
-7. Walk through what happens when a report is added offline and the phone comes online.
-8. Why client-generated UUIDs? What problem did integer IDs cause in v1?
-9. How are deletions synced? Why soft delete?
-10. Last-write-wins: when does it lose data, and what would you do instead?
-11. What can run in Expo Go and what needs a development build? Why?
+**Architecture & Data**
+10. Trace what happens when a record is created offline, retried on a flaky connection, and synced to a second device.
+11. Why a server-assigned monotonic `changeSeq` cursor instead of `?since=<updatedAt>`? Why `clientMutationId` and `baseVersion` instead of client-clock LWW?
+12. Why client-generated UUIDs and soft deletes (`deletedAt`) with a cleanup cron?
+13. Why model vitals, lab markers, and wearable aggregates in one unified `HealthReading` table? Why must BP be paired and sugar carry a `context`?
+14. Why restrict OCR strictly to printed lab reports with a review screen instead of running it on handwritten prescriptions?
+15. How do you prevent smartwatch data from flooding SQLite/Postgres or duplicating records?
+16. Which features run in Expo Go vs. requiring an EAS development build?
 
 **Backend**
-12. How does rate limiting stop brute-forcing the login?
-13. Why validate input with zod even though the app already validates it?
-14. How do you keep uploaded files private?
-15. What does a database index on `(userId, updatedAt)` speed up?
-
-**Process**
-16. Tell me about a bug you found in your own project. *(Answer: the fake `'server-token'` that silently broke sync — and how tests and visible sync status prevent it now.)*
-
-### 9.3 Resume bullet (use once it's true)
-
-> **MediTrack** — React Native (Expo, TypeScript) + Node.js/PostgreSQL health-records app. Zero-knowledge end-to-end encryption (Argon2id, AES-256-GCM, key wrapping with recovery codes); offline-first SQLite storage with an outbox-based sync engine; on-device OCR that digitizes lab reports into trend charts; medicine reminders with dose logging and adherence stats. CI on GitHub Actions, backend deployed on Render.
+17. How does rate limiting protect `/auth/login`, `/auth/prelogin`, and `/auth/recover`?
+18. Why validate with `zod` on the server when the client already validates?
+19. How do presigned R2/S3 URLs keep files private and keep large blobs out of Node memory?
+20. Which indexes speed up `GET /sync/pull?cursor=` and cleanup jobs?

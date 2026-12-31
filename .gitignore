@@ -5,4 +5,5 @@ node_modules/
 .expo/
 dist/
 build/
+uploads/
 *.log

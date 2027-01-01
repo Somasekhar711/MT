@@ -1,0 +1,13 @@
+// MediTrack — Prisma Schema
+// Domain models (User, RefreshToken, Report, HealthReading, etc.) are added
+// phase-by-phase starting with E2 (Auth).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL") // Pooled URL used at runtime
+  directUrl = env("DIRECT_URL")   // Direct (unpooled) URL used by migrations
+}

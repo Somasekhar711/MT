@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+uploads/
+.expo/
+package-lock.json
+*.pdf
+docs/
+mobile/assets/
+mobile/.claude/
+mobile/AGENTS.md
+mobile/CLAUDE.md
+mobile/expo-env.d.ts

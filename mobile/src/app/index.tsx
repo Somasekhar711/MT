@@ -9,44 +9,62 @@ type HealthState =
   | { status: 'ok'; db: string; latencyMs: number }
   | { status: 'error'; message: string };
 
+async function fetchHealth(externalSignal?: AbortSignal): Promise<HealthState> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  const onExternalAbort = () => controller.abort();
+  externalSignal?.addEventListener('abort', onExternalAbort);
+  const start = Date.now();
+
+  try {
+    const res = await fetch(`${API_URL}/api/v1/health/ready`, {
+      signal: controller.signal,
+    });
+    const body = (await res.json()) as { status?: string; db?: string };
+    const latencyMs = Date.now() - start;
+
+    if (!res.ok) {
+      return { status: 'error', message: `HTTP ${res.status} (db: ${body.db ?? 'unknown'})` };
+    }
+
+    return { status: 'ok', db: body.db ?? 'up', latencyMs };
+  } catch (err) {
+    const message =
+      err instanceof Error && err.name === 'AbortError'
+        ? 'Timed out — check Wi-Fi or Windows Firewall (port 5000)'
+        : err instanceof Error
+          ? err.message
+          : 'Unable to reach server';
+    return { status: 'error', message };
+  } finally {
+    clearTimeout(timeout);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
+  }
+}
+
 export default function HomeScreen() {
   const [health, setHealth] = useState<HealthState>({ status: 'checking' });
 
-  const checkHealth = useCallback(async () => {
+  const handleRetry = useCallback(async () => {
     setHealth({ status: 'checking' });
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    const start = Date.now();
-
-    try {
-      const res = await fetch(`${API_URL}/api/v1/health/ready`, {
-        signal: controller.signal,
-      });
-      const body = (await res.json()) as { status?: string; db?: string };
-      const latencyMs = Date.now() - start;
-
-      if (!res.ok) {
-        setHealth({ status: 'error', message: `HTTP ${res.status} (db: ${body.db ?? 'unknown'})` });
-        return;
-      }
-
-      setHealth({ status: 'ok', db: body.db ?? 'up', latencyMs });
-    } catch (err) {
-      const message =
-        err instanceof Error && err.name === 'AbortError'
-          ? 'Timed out — check Wi-Fi or Windows Firewall (port 5000)'
-          : err instanceof Error
-            ? err.message
-            : 'Unable to reach server';
-      setHealth({ status: 'error', message });
-    } finally {
-      clearTimeout(timeout);
-    }
+    setHealth(await fetchHealth());
   }, []);
 
   useEffect(() => {
-    void checkHealth();
-  }, [checkHealth]);
+    const controller = new AbortController();
+    let cancelled = false;
+
+    void fetchHealth(controller.signal).then((result) => {
+      if (!cancelled) {
+        setHealth(result);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, []);
 
   return (
     <SafeAreaView style={styles.container}>
@@ -76,7 +94,7 @@ export default function HomeScreen() {
         )}
       </View>
 
-      <Pressable style={styles.button} onPress={() => void checkHealth()}>
+      <Pressable style={styles.button} onPress={() => void handleRetry()}>
         <Text style={styles.buttonText}>Retry Check</Text>
       </Pressable>
     </SafeAreaView>
@@ -84,14 +102,35 @@ export default function HomeScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, gap: 16, backgroundColor: '#f8fafc' },
+  container: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 24,
+    gap: 16,
+    backgroundColor: '#f8fafc',
+  },
   title: { fontSize: 28, fontWeight: '700', color: '#0f172a' },
   subtitle: { fontSize: 13, color: '#64748b' },
-  card: { width: '100%', padding: 20, borderRadius: 12, backgroundColor: '#ffffff', borderWidth: 1, borderColor: '#e2e8f0', alignItems: 'center', gap: 8 },
+  card: {
+    width: '100%',
+    padding: 20,
+    borderRadius: 12,
+    backgroundColor: '#ffffff',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    alignItems: 'center',
+    gap: 8,
+  },
   statusText: { fontSize: 15, color: '#334155' },
   ok: { fontSize: 16, fontWeight: '700', color: '#0f766e' },
   err: { fontSize: 16, fontWeight: '700', color: '#dc2626' },
   meta: { fontSize: 13, color: '#64748b', textAlign: 'center' },
-  button: { paddingHorizontal: 20, paddingVertical: 12, borderRadius: 10, backgroundColor: '#0f766e' },
+  button: {
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: '#0f766e',
+  },
   buttonText: { color: '#ffffff', fontWeight: '600', fontSize: 15 },
 });

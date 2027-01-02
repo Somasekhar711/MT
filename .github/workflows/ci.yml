@@ -72,6 +72,9 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Generate Expo type declarations
+        run: printf '/// <reference types="expo/types" />\n' > expo-env.d.ts
+
       - name: Type-check
         run: npm run typecheck
 

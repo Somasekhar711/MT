@@ -1,5 +1,5 @@
-import { PrismaClient } from "@prisma/client";
-import { env } from "../config/env";
+import { PrismaClient } from '@prisma/client';
+import { env } from '../config/env';
 
 // Reuse a single PrismaClient across hot reloads in dev so we don't exhaust
 // PostgreSQL connection limits on `tsx watch` restarts.
@@ -10,9 +10,9 @@ const globalForPrisma = globalThis as unknown as {
 export const prisma =
   globalForPrisma.prisma ??
   new PrismaClient({
-    log: env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
+    log: env.NODE_ENV === 'development' ? ['warn', 'error'] : ['error'],
   });
 
-if (env.NODE_ENV !== "production") {
+if (env.NODE_ENV !== 'production') {
   globalForPrisma.prisma = prisma;
 }
